@@ -5,13 +5,15 @@ post-pass). Presets hold style settings; callers must also hold aspect ratio,
 referenced assets, workflow and generation runtime fixed across a series.
 
 Every image is written with a JSON sidecar naming the model, adapter, seed and
-post settings that made it. It records paths and settings, not immutable asset
-hashes or generation runtime versions.
+post settings that made it, plus the exact workflow graph submitted to ComfyUI
+and its SHA-256. It does not hash referenced assets or model weights, nor record
+generation runtime versions.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import math
@@ -81,6 +83,15 @@ def _readable_path(path: Path) -> str:
         return str(path)
 
 
+def graph_digest(graph: dict) -> str:
+    """SHA-256 of a workflow graph's canonical JSON (sorted keys, no spaces).
+
+    Identifies the submitted graph; it says nothing about model-weight files.
+    """
+    canonical = json.dumps(graph, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _post_preset(style: dict, seed: int) -> dict:
     """The style's ``[post]`` table, with grain seeded from the run seed.
 
@@ -143,7 +154,8 @@ def generate(
             file=sys.stderr,
         )
 
-    workflow = load_workflow(settings.get("workflow", "flux-redux-styleref"))
+    workflow_name = settings.get("workflow", "flux-redux-styleref")
+    workflow = load_workflow(workflow_name)
     checkpoint = workflow["checkpoint"]["inputs"]["ckpt_name"]
 
     comfy = Comfy(host)
@@ -160,19 +172,20 @@ def generate(
     full_prompt = prompt + settings.get("prompt_suffix", "")
 
     uploaded = comfy.upload_image(settings["ref"])
-    raw_png = comfy.generate(
-        apply_params(
-            workflow,
-            prompt=full_prompt,
-            style_ref=uploaded,
-            style_strength=settings["strength"],
-            seed=seed,
-            steps=settings.get("steps"),
-            width=width,
-            height=height,
-            filename_prefix=f"riso/{style['name']}",
-        )
+    # Keep the exact graph ComfyUI receives: the sidecar records it, so what
+    # ran is read from the submission rather than reconstructed from a preset.
+    submitted = apply_params(
+        workflow,
+        prompt=full_prompt,
+        style_ref=uploaded,
+        style_strength=settings["strength"],
+        seed=seed,
+        steps=settings.get("steps"),
+        width=width,
+        height=height,
+        filename_prefix=f"riso/{style['name']}",
     )
+    raw_png = comfy.generate(submitted)
 
     preset = _post_preset(style, seed)
     with Image.open(io.BytesIO(raw_png)) as raw:
@@ -230,11 +243,15 @@ def generate(
                     "Non-Commercial, and that restriction travels with this image"
                 ),
                 "seed": seed,
-                "steps": settings.get("steps"),
+                "steps": submitted["sampler"]["inputs"]["steps"],
                 "size": list(delivered_size),
                 "latent_size": [width, height],
                 "crop_keep": keep,
                 "post": preset,
+                "workflow": str(workflow_name),
+                # Digest of the graph only; it does not verify model weights.
+                "workflow_sha256": graph_digest(submitted),
+                "workflow_submitted": submitted,
             },
             indent=2,
         ) + "\n"
