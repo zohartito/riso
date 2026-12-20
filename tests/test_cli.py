@@ -166,6 +166,42 @@ def test_gen_patches_the_workflow_from_the_preset(tmp_path, monkeypatch):
     assert workflow["latent"]["inputs"]["height"] == height
 
 
+def _sidecar(out):
+    return json.loads(out.with_name(out.name + ".json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("steps, expected", [(None, 4), (6, 6)])
+def test_sidecar_steps_come_from_the_submitted_sampler(steps, expected, tmp_path, monkeypatch):
+    style = styles.load_style("tennis")
+    if steps is None:
+        style["generate"].pop("steps", None)  # the workflow's own default runs
+    else:
+        style["generate"]["steps"] = steps
+    monkeypatch.setattr(cli, "load_style", lambda name: style)
+    monkeypatch.setattr(cli, "Comfy", _StubComfy)
+    out = cli.generate("crowd", "tennis", seed=7, out=tmp_path / "art.png")
+    assert _StubComfy.last_workflow["sampler"]["inputs"]["steps"] == expected
+    assert _sidecar(out)["steps"] == expected
+
+
+def test_sidecar_keeps_the_submitted_graph_and_its_digest(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.setattr(cli, "Comfy", _StubComfy)
+    out = cli.generate("crowd", "tennis", seed=7, out=tmp_path / "art.png")
+    sent = _StubComfy.last_workflow
+    record = _sidecar(out)
+
+    assert record["workflow"] == "flux-redux-styleref"
+    assert record["workflow_submitted"] == sent
+    canonical = json.dumps(sent, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert record["workflow_sha256"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    changed = json.loads(json.dumps(sent))
+    changed["sampler"]["inputs"]["steps"] += 1
+    assert cli.graph_digest(changed) != record["workflow_sha256"]
+
+
 def test_gen_reports_a_dead_comfyui_instead_of_traceback(capsys, monkeypatch):
     class _Down(_StubComfy):
         def is_up(self):

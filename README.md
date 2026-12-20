@@ -61,8 +61,10 @@ A style preset in `styles/*.toml` is the unit of series consistency — referenc
 image, strength, prompt wording, palette, crop and post settings in one file.
 For a series, hold the preset and its referenced files, workflow, `--ar` and
 generation runtime fixed; the style name alone does not enforce that. Sidecars
-record settings and paths, but do not hash the assets/workflow or capture
-ComfyUI/torch versions. A seed and style name do not guarantee identical
+record settings and paths, the exact workflow graph submitted to ComfyUI
+(`workflow_submitted`) and the SHA-256 of its canonical JSON (`workflow_sha256`);
+`steps` is read from that graph. The digest covers the graph only — it does not
+hash reference images or model weights, and ComfyUI/torch versions are not captured. A seed and style name do not guarantee identical
 generation after those inputs change.
 
 Preset names must start with a letter or digit and contain only letters,
